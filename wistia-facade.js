@@ -1,5 +1,5 @@
 /*!
- * wistia-facade v1.6.0
+ * wistia-facade v1.6.1
  * Bolk Studio, for jeremyloreau.com
  *
  * Wistia, YouTube, Vimeo and Loom videos embedded through Webflow (Embedly iframes in Rich
@@ -12,7 +12,7 @@
  *   so the final rendering is exactly the site's (Wistia autoplay loops, animated video
  *   thumbnails, controls). No player starts before the page has loaded: until then, videos on
  *   screen show their still thumbnail. The thumbnail is an <img> over the iframe and stays until
- *   the player reports playback (Wistia and Vimeo messages, at most 8 s), so the player's own
+ *   the player reports playback (Wistia and Vimeo messages, at most 8 s), then fades out, so the player's own
  *   loading states (blurred swatch, blank frame) never show (v1.6).
  * - "click" (default for YouTube, whose embed is a thumbnail + play button anyway): thumbnail +
  *   play button, the player loads on click only. Opt-in for any video with
@@ -45,6 +45,12 @@
     injectStyle();
     var img = doc.createElement('img');
     img.className = 'jl-wistia-poster';
+    var wistia = url.match(/^(https:\/\/embed-ssl\.wistia\.com\/deliveries\/[a-f0-9]+\.webp\?image_resize=)\d+$/);
+    if (wistia) {
+      // Cards are narrow: let the browser pick the smallest still that is sharp enough
+      img.srcset = [320, 480, 640, 960].map(function (w) { return wistia[1] + w + ' ' + w + 'w'; }).join(', ');
+      img.sizes = 'auto, (max-width: 767px) 100vw, 480px';
+    }
     img.src = url;
     img.alt = '';
     img.loading = 'lazy';
