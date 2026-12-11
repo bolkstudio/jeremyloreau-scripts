@@ -64,7 +64,7 @@
     var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce || !img.complete) return img.remove();
     img.classList.add('is-hidden');
-    setTimeout(function () { img.remove(); }, 400);
+    setTimeout(function () { img.remove(); }, 700);
   }
 
   // Map a player message to its iframe, then hide the poster once the video really plays
@@ -158,8 +158,9 @@
     '.jl-wistia-facade__play::after{content:"";position:absolute;left:52%;top:50%;transform:translate(-50%,-50%);border-style:solid;border-width:.8rem 0 .8rem 1.35rem;border-color:transparent transparent transparent #fff}' +
     '.jl-wistia-facade:hover .jl-wistia-facade__play{transform:scale(1.08);background:rgba(0,0,0,.8)}' +
     '.jl-wistia-facade:focus-visible{outline:2px solid currentColor;outline-offset:2px}' +
-    '.jl-wistia-poster{position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;object-fit:cover;pointer-events:none;opacity:1;transition:opacity .25s ease}' +
-    '.jl-wistia-poster.is-hidden{opacity:0}';
+    // !important + doubled class: the site's image CSS sets its own transition (filter) on every img
+    'img.jl-wistia-poster.jl-wistia-poster{position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;object-fit:cover;pointer-events:none;opacity:1;transition:opacity .6s cubic-bezier(.4,0,.2,1)!important}' +
+    'img.jl-wistia-poster.jl-wistia-poster.is-hidden{opacity:0!important}';
 
   function injectStyle() {
     if (doc.getElementById('jl-wistia-facade-css')) return;
