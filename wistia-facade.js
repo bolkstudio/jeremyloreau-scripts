@@ -1,5 +1,5 @@
 /*!
- * wistia-facade v1.5.0
+ * wistia-facade v1.6.0
  * Bolk Studio, for jeremyloreau.com
  *
  * Wistia, YouTube, Vimeo and Loom videos embedded through Webflow (Embedly iframes in Rich
@@ -11,7 +11,9 @@
  * - "lazy" (default for Wistia, Vimeo, Loom): the original iframe and player are kept untouched,
  *   so the final rendering is exactly the site's (Wistia autoplay loops, animated video
  *   thumbnails, controls). No player starts before the page has loaded: until then, videos on
- *   screen show their still thumbnail, then the player takes over (v1.5).
+ *   screen show their still thumbnail. The thumbnail is an <img> over the iframe and stays until
+ *   the player reports playback (Wistia and Vimeo messages, at most 8 s), so the player's own
+ *   loading states (blurred swatch, blank frame) never show (v1.6).
  * - "click" (default for YouTube, whose embed is a thumbnail + play button anyway): thumbnail +
  *   play button, the player loads on click only. Opt-in for any video with
  *   data-jl-wistia-facade="click" on an ancestor; data-jl-wistia-facade="lazy" keeps a
@@ -33,15 +35,76 @@
   var MARGIN = '150% 0px';
   // No player before the page has loaded (window load + idle time), at most this long after start
   var START_CAP = 8000;
-  var lazyObserver = null, posterObserver = null, started = false, waiting = [];
+  // Poster kept over a released player until it reports playback, at most this long
+  var POSTER_CAP = 8000;
+  var lazyObserver = null, started = false, waiting = [], listening = false;
 
-  // Before the page has loaded, a video on screen shows its still thumbnail inside the empty iframe
-  function posterDoc(url) {
-    return '<!doctype html><style>html,body{margin:0;height:100%;background:#000 url(' + JSON.stringify(url) +
-      ') center/cover no-repeat}</style>';
+  // Lazy mode: the still thumbnail is an <img> over the iframe, in the page (not inside the iframe),
+  // so it stays on screen while the player loads underneath (no blurred swatch, no blank frame)
+  function addPoster(frame, url) {
+    injectStyle();
+    var img = doc.createElement('img');
+    img.className = 'jl-wistia-poster';
+    img.src = url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.setAttribute('aria-hidden', 'true');
+    img.setAttribute('data-ascii-images', 'off');
+    img.setAttribute('cd-lightbox-exclude', '');
+    frame.parentElement.appendChild(img);
+    frame.__jlPoster = img;
+  }
+
+  function hidePoster(frame) {
+    var img = frame.__jlPoster;
+    if (!img) return;
+    frame.__jlPoster = null;
+    clearTimeout(frame.__jlPosterTimer);
+    var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || !img.complete) return img.remove();
+    img.classList.add('is-hidden');
+    setTimeout(function () { img.remove(); }, 400);
+  }
+
+  // Map a player message to its iframe, then hide the poster once the video really plays
+  function onMessage(e) {
+    if (!/^https:\/\/([\w-]+\.)*(wistia\.(com|net)|vimeo\.com)$/.test(e.origin)) return;
+    var frames = doc.querySelectorAll('iframe[data-jl-wistia-poster]'), frame = null;
+    for (var i = 0; i < frames.length; i++) if (frames[i].contentWindow === e.source) { frame = frames[i]; break; }
+    if (!frame || !frame.__jlPoster) return;
+    var d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (err) { return; } }
+    if (!d || typeof d !== 'object') return;
+    // Wistia: {"method":"_trigger","args":["play"]} / ["statechange","playing"] / ["timechange", t]
+    if (d.method === '_trigger' && d.args) {
+      var name = d.args[0];
+      if (name === 'play' || name === 'timechange' || name === 'secondchange' ||
+          (name === 'statechange' && d.args[1] === 'playing')) hidePoster(frame);
+      return;
+    }
+    // Vimeo: subscribe once the player is ready, then wait for "playing"
+    if (d.event === 'ready') {
+      try {
+        ['playing', 'timeupdate'].forEach(function (v) {
+          e.source.postMessage(JSON.stringify({ method: 'addEventListener', value: v }), e.origin);
+        });
+      } catch (err) {}
+      return;
+    }
+    if (d.event === 'playing' || d.event === 'play' || (d.event === 'timeupdate' && d.data && d.data.seconds > 0)) hidePoster(frame);
   }
 
   function release(frame) {
+    if (frame.__jlPoster) {
+      if (!listening) { listening = true; window.addEventListener('message', onMessage); }
+      // No playback signal (autoplay blocked, provider without messages): show the player anyway
+      var cap = frame.__jlKind === 'wistia' || frame.__jlKind === 'vimeo' ? POSTER_CAP : 0;
+      frame.addEventListener('load', function () {
+        frame.__jlPosterTimer = setTimeout(function () { hidePoster(frame); }, cap || 600);
+      }, { once: true });
+      frame.__jlPosterTimer = setTimeout(function () { hidePoster(frame); }, POSTER_CAP + 4000);
+    }
     frame.removeAttribute('srcdoc'); // the iframe now loads its current src
     frame.removeAttribute('data-jl-wistia-lazy');
   }
@@ -62,7 +125,6 @@
   function start() {
     if (started) return;
     started = true;
-    if (posterObserver) posterObserver.disconnect();
     waiting.forEach(observeLazy);
     waiting = null;
   }
@@ -71,21 +133,14 @@
     if (!('IntersectionObserver' in window)) return;
     frame.setAttribute('srcdoc', ''); // srcdoc wins over src: nothing is loaded, src stays readable and editable
     frame.setAttribute('data-jl-wistia-lazy', '');
+    var poster = posterUrl(info);
+    if (poster && frame.parentElement) {
+      frame.__jlKind = info.kind;
+      frame.setAttribute('data-jl-wistia-poster', '');
+      addPoster(frame, poster);
+    }
     if (started) return observeLazy(frame);
     waiting.push(frame);
-    var poster = posterUrl(info);
-    if (!poster) return;
-    if (!posterObserver) {
-      posterObserver = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-          if (!entry.isIntersecting) return;
-          posterObserver.unobserve(entry.target);
-          if (!started && entry.target.getAttribute('srcdoc') === '') entry.target.setAttribute('srcdoc', posterDoc(entry.target.__jlPoster));
-        });
-      });
-    }
-    frame.__jlPoster = poster;
-    posterObserver.observe(frame);
   }
 
   function whenLoaded() {
@@ -102,7 +157,9 @@
     '.jl-wistia-facade__play{position:absolute;left:50%;top:50%;width:4.5rem;height:4.5rem;margin:-2.25rem 0 0 -2.25rem;border-radius:50%;background:rgba(0,0,0,.6);transition:transform .2s ease,background-color .2s ease}' +
     '.jl-wistia-facade__play::after{content:"";position:absolute;left:52%;top:50%;transform:translate(-50%,-50%);border-style:solid;border-width:.8rem 0 .8rem 1.35rem;border-color:transparent transparent transparent #fff}' +
     '.jl-wistia-facade:hover .jl-wistia-facade__play{transform:scale(1.08);background:rgba(0,0,0,.8)}' +
-    '.jl-wistia-facade:focus-visible{outline:2px solid currentColor;outline-offset:2px}';
+    '.jl-wistia-facade:focus-visible{outline:2px solid currentColor;outline-offset:2px}' +
+    '.jl-wistia-poster{position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;object-fit:cover;pointer-events:none;opacity:1;transition:opacity .25s ease}' +
+    '.jl-wistia-poster.is-hidden{opacity:0}';
 
   function injectStyle() {
     if (doc.getElementById('jl-wistia-facade-css')) return;
